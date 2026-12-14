@@ -6,7 +6,7 @@
  *
  * The model follows cart/iram.s step for step: the model stream and RECIP are read from the cartridge image (SSP
  * program words, big-endian), sums in the 32-bit accumulator, 16-bit words modulo 2^16, x >> 7 as hi(2 x 0x0100),
- * PM4 writes in overwrite mode (nibbles 0 not written).
+ * RAM1 as one array of 256 words behind 8-bit pointers, PM4 writes in overwrite mode (nibbles 0 not written).
  */
 #include <errno.h>
 #include <stdint.h>
@@ -52,7 +52,6 @@ static void help(void)
 }
 
 static uint16_t hi(int32_t v) { return (uint16_t)((uint32_t)v >> 16); }
-static uint16_t shr7(uint16_t x) { return hi((int32_t)(int16_t)x * 0x100 * 2); }
 
 static void ow_write(uint16_t a, uint16_t d)
 {
@@ -61,54 +60,114 @@ static void ow_write(uint16_t a, uint16_t d)
         if (d & (0xFu << s)) dram[a] = (uint16_t)((dram[a] & ~(0xFu << s)) | (d & (0xFu << s)));
 }
 
+#define QW_BASE    0x6800u
+#define PIDX_BASE  0x7100u
+
+static uint16_t mbx[MBOX_WORDS], bufoff_g;
+static unsigned writes;
+
+static int32_t sum3(const uint16_t *a, const uint16_t *b)
+{
+    return (int32_t)((uint32_t)(2 * (int16_t)a[0] * (int16_t)b[0]) + (uint32_t)(2 * (int16_t)a[1] * (int16_t)b[1]) +
+                     (uint32_t)(2 * (int16_t)a[2] * (int16_t)b[2]));
+}
+
+static uint16_t hmul(uint16_t x, uint16_t y) { return hi((int32_t)(int16_t)x * (int16_t)y * 2); }
+
+/* pixels x0 .. x1 - 1 of row j (DRAM word ja) in the pixel word ww, PM4 overwrite with increment */
+static void span(uint16_t j, uint16_t ja, uint16_t x0, uint16_t x1, const uint16_t *pw)
+{
+    static const uint16_t maskl[4] = { 0xFFFF, 0x0FFF, 0x00FF, 0x000F }, maskr[4] = { 0x0000, 0xF000, 0xFF00, 0xFFF0 };
+    uint16_t ww, w0, a, m;
+    int16_t nw;
+    if ((int16_t)(x1 - x0 - 1u) < 0) return;
+    ww = pw[j & 3u];
+    w0 = (uint16_t)((int16_t)x0 >> 2);
+    a = (uint16_t)(w0 + ja);
+    m = maskl[x0 & 3u];
+    nw = (int16_t)((uint16_t)((int16_t)x1 >> 2) - w0 - 1u);
+    if (nw < 0) { ow_write(a, (uint16_t)(maskr[x1 & 3u] & m & ww)); writes++; return; }
+    ow_write(a++, (uint16_t)(ww & m)); writes++;
+    while (--nw >= 0) { ow_write(a++, ww); writes++; }
+    if (x1 & 3u) { ow_write(a, (uint16_t)(maskr[x1 & 3u] & ww)); writes++; }
+}
+
+static void rows(uint16_t j, int16_t n, uint16_t *xl, uint16_t dl, uint16_t *xs, uint16_t ds, const uint16_t *pw)
+{
+    uint16_t ja = (uint16_t)((uint16_t)(j << 7) + bufoff_g);
+    while (--n >= 0) {
+        uint16_t sl, sr;
+        if ((int16_t)(*xl - *xs) < 0) { sl = *xl; sr = *xs; } else { sl = *xs; sr = *xl; }
+        span(j, ja, hmul((uint16_t)(sl + 0x3Fu), 0x100), hmul((uint16_t)(sr + 0x3Fu), 0x100), pw);
+        *xl = (uint16_t)(*xl + dl);
+        *xs = (uint16_t)(*xs + ds);
+        ja = (uint16_t)(ja + 0x80u);
+        j++;
+    }
+}
+
+static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, const uint16_t *pw)
+{
+    uint16_t t[3][2], s[2], xl, dl, xs, ds;
+    unsigned a, b, k;
+    static const unsigned ord[3][2] = { { 0, 1 }, { 1, 2 }, { 0, 1 } };
+    t[0][0] = r1m[(i0 + 0x10u) & 0xFFu]; t[0][1] = r1m[(i0 + 0x40u) & 0xFFu];
+    t[1][0] = r1m[(i1 + 0x10u) & 0xFFu]; t[1][1] = r1m[(i1 + 0x40u) & 0xFFu];
+    t[2][0] = r1m[(i2 + 0x10u) & 0xFFu]; t[2][1] = r1m[(i2 + 0x40u) & 0xFFu];
+    for (k = 0; k < 3u; k++) {
+        a = ord[k][0]; b = ord[k][1];
+        if ((int16_t)(t[b][1] - t[a][1]) < 0) { s[0] = t[a][0]; s[1] = t[a][1]; t[a][0] = t[b][0]; t[a][1] = t[b][1]; t[b][0] = s[0]; t[b][1] = s[1]; }
+    }
+    if ((int16_t)(t[2][1] - t[0][1] - 1u) < 0) return;
+    xl = t[0][0];
+    dl = hmul((uint16_t)(t[2][0] - t[0][0]), prog[(uint16_t)(t[2][1] - t[0][1] + RECIP_BASE)]);
+    xs = t[0][0];
+    ds = hmul((uint16_t)(t[1][0] - t[0][0]), prog[(uint16_t)(t[1][1] - t[0][1] + RECIP_BASE)]);
+    rows(t[0][1], (int16_t)(t[1][1] - t[0][1]), &xl, dl, &xs, ds, pw);
+    xs = t[1][0];
+    ds = hmul((uint16_t)(t[2][0] - t[1][0]), prog[(uint16_t)(t[2][1] - t[1][1] + RECIP_BASE)]);
+    rows(t[1][1], (int16_t)(t[2][1] - t[1][1]), &xl, dl, &xs, ds, pw);
+}
+
 static unsigned render(unsigned k)
 {
-    int16_t m[MBOX_WORDS];
-    uint16_t bufoff = (uint16_t)((k & 1u) << 6), stream = MODEL_BASE, nx, ny, px = 0, py = 0;
-    unsigned i, j, pixels = 0;
-    for (i = 0; i < MBOX_WORDS; i++) m[i] = (int16_t)dram[MBOX_BASE + i];
+    uint16_t r1m[256];   /* SSP RAM1: (r7|00..10) at 0..2, vertex x at 0x10.., rows at 0x40.. */
+    unsigned i, j, oi;
+    for (i = 0; i < MBOX_WORDS; i++) mbx[i] = dram[MBOX_BASE + i];
+    bufoff_g = (uint16_t)((k & 1u) << 6);
+    writes = 0;
+    memset(r1m, 0, sizeof r1m);
     for (j = 0; j < WIN_H; j++)
-        for (i = 0; i < 64u; i++) dram[FB_STRIDE * j + bufoff + i] = 0;
-    for (;;) {
-        int16_t pn = (int16_t)(prog[stream++] - 1u);
-        int first = 1;
-        if (pn < 0) break;
-        pn++;
-        while (pn-- > 0) {
-            int16_t v[3];
-            uint32_t ax, ay;
-            for (i = 0; i < 3u; i++) v[i] = (int16_t)prog[stream++];
-            ax = (uint32_t)(2 * v[0] * m[0]) + (uint32_t)(2 * v[1] * m[1]) + (uint32_t)(2 * v[2] * m[2]) +
-                 ((uint32_t)(uint16_t)m[3] << 16);
-            ay = (uint32_t)(2 * v[0] * m[4]) + (uint32_t)(2 * v[1] * m[5]) + (uint32_t)(2 * v[2] * m[6]) +
-                 ((uint32_t)(uint16_t)m[7] << 16);
-            nx = (uint16_t)(ax >> 16);
-            ny = (uint16_t)(ay >> 16);
+        for (i = 0; i < 64u; i++) dram[FB_STRIDE * j + bufoff_g + i] = 0;
+    for (oi = 0; oi < 32u; oi++) {
+        uint16_t stream = prog[(uint16_t)(mbx[14u + oi] + PIDX_BASE)], nv, nq;
+        nv = prog[stream++];
+        for (i = 0; (int16_t)(nv - 1u - i) >= 0; i++) {
+            uint16_t v[3], nx, ny;
+            v[0] = prog[stream++]; v[1] = prog[stream++]; v[2] = prog[stream++];
+            nx = hi((int32_t)((uint32_t)sum3(v, mbx) + ((uint32_t)mbx[3] << 16)));
+            ny = hi((int32_t)((uint32_t)sum3(v, mbx + 4) + ((uint32_t)mbx[7] << 16)));
             if (nx >= (unsigned)WIN_W * 128u || ny >= (unsigned)WIN_H * 128u)
                 cli_error(3, "window point (0x%04X, 0x%04X) outside the window", (unsigned)nx, (unsigned)ny);
-            if (!first) {
-                int16_t adx = (int16_t)(shr7(nx) - shr7(px)), ady = (int16_t)(shr7(ny) - shr7(py)), n;
-                uint16_t r, sx, sy, xx = px, yy = py;
-                if (adx < 0) adx = (int16_t)-adx;
-                if (ady < 0) ady = (int16_t)-ady;
-                n = (int16_t)(adx - ady) < 0 ? ady : adx;
-                r = prog[(uint16_t)(n + RECIP_BASE)];
-                sx = hi((int32_t)(int16_t)(uint16_t)(nx - px) * (int16_t)r * 2);
-                sy = hi((int32_t)(int16_t)(uint16_t)(ny - py) * (int16_t)r * 2);
-                for (;;) {
-                    uint16_t t = shr7(xx);
-                    uint16_t a = (uint16_t)((yy & 0xFF80u) + (t >> 2) + bufoff);
-                    ow_write(a, (uint16_t)(0xF000u >> (4u * (t & 3u))));
-                    pixels++;
-                    if (--n < 0) break;
-                    xx = (uint16_t)(xx + sx);
-                    yy = (uint16_t)(yy + sy);
-                }
-            }
-            px = nx; py = ny; first = 0;
+            r1m[(0x10u + i) & 0xFFu] = nx;
+            r1m[(0x40u + i) & 0xFFu] = hmul(ny, 0x100);
+        }
+        nq = prog[stream++];
+        for (i = 0; (int16_t)(nq - 1u - i) >= 0; i++) {
+            uint16_t n[3], q[4], pw[4], v;
+            int32_t d;
+            n[0] = prog[stream++]; n[1] = prog[stream++]; n[2] = prog[stream++];
+            for (j = 0; j < 4u; j++) q[j] = prog[stream++];
+            r1m[0] = n[0]; r1m[1] = n[1]; r1m[2] = n[2];
+            if (sum3(n, mbx + 11) < 0) continue;
+            d = sum3(n, mbx + 8);
+            v = (uint16_t)(hmul(d < 0 ? 0 : hi(d), 400) + 24u);
+            for (j = 0; j < 4u; j++) pw[j] = prog[(uint16_t)(v + QW_BASE + 0x80u * j)];
+            tri(r1m, q[0], q[1], q[2], pw);
+            tri(r1m, q[0], q[2], q[3], pw);
         }
     }
-    return pixels;
+    return writes;
 }
 
 static void load(const char *name, uint16_t *w, size_t words, int exact)

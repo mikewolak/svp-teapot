@@ -32,5 +32,7 @@ int mb_vertex(struct mb *b, double x, double y, double z);
 void mb_edge(struct mb *b, int a, int c);
 int mb_finish(struct mb *b, struct wire_mesh *m, const char *name);
 int build_teapot(struct mb *b);	/* the Utah teapot, TEAPOT_STEPS grid lines a patch side, y up */
+void teapot_eval(int p, double u, double v, double *q);	/* point (u, v) of patch p, y up */
+#define TEAPOT_NPATCH 32
 
 #endif /* MESHBUILD_H */

@@ -7,7 +7,7 @@
 #                 work RAM (gen/shots.log)
 VERSION   = 1.0.0
 # grid lines a patch side of the teapot (tools/models.c)
-STEPS     = 3
+STEPS     = 4
 # External tools (README section 7): the SSP1601 assembler (make all), the m68k-elf cross compiler prefix (make all),
 # the Genesis Plus GX libretro core (make shots only).  Override on the command line, e.g. make SSP16AS=/path/ssp16as
 SSP16AS  ?= ssp16as
@@ -32,9 +32,9 @@ all: $(B)/teapot.bin $(TOOLS)
 $(B)/mkmodel: $(T)/mkmodel.c $(T)/models.c $(T)/meshbuild.h $(T)/wire.h $(T)/teapot.h $(T)/cli.c $(T)/cli.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -DTEAPOT_STEPS=$(STEPS) -o $@ $(T)/mkmodel.c $(T)/models.c $(T)/cli.c -lm
-$(B)/tref: $(T)/tref.c cart/scene.c cart/scene.h $(T)/cli.c $(T)/cli.h
+$(B)/tref: $(T)/tref.c cart/scene.c cart/scene.h $(B)/patches.h $(T)/cli.c $(T)/cli.h
 	@mkdir -p $(B)
-	$(CC) $(CFLAGS) -o $@ $(T)/tref.c cart/scene.c $(T)/cli.c
+	$(CC) $(CFLAGS) -I$(B) -o $@ $(T)/tref.c cart/scene.c $(T)/cli.c
 $(B)/mkrom: $(T)/mkrom.c $(T)/cli.c $(T)/cli.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -o $@ $(T)/mkrom.c $(T)/cli.c
@@ -45,8 +45,8 @@ $(B)/lrshot: $(T)/lrshot.c $(T)/cli.c $(T)/cli.h $(T)/include/libretro.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -I$(T)/include -o $@ $(T)/lrshot.c $(T)/cli.c
 
-$(B)/model.inc $(B)/addr.inc: $(B)/mkmodel
-	$(B)/mkmodel -m $(B)/model.inc -e $(B)/addr.inc
+$(B)/model.inc $(B)/addr.inc $(B)/patches.h: $(B)/mkmodel
+	$(B)/mkmodel -m $(B)/model.inc -e $(B)/addr.inc -c $(B)/patches.h
 $(B)/iram.raw: cart/iram.s cart/common.inc $(B)/addr.inc
 	$(SSP16AS) asm -f raw -I $(B) -l $(B)/iram.lst -o $@ cart/iram.s
 $(B)/iram.inc: $(B)/iram.raw $(B)/mkmodel
@@ -58,9 +58,9 @@ $(B)/crt0.o: cart/crt0.s
 $(B)/main.o: cart/main.c cart/scene.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/main.c
-$(B)/scene.o: cart/scene.c cart/scene.h
+$(B)/scene.o: cart/scene.c cart/scene.h $(B)/patches.h
 	@mkdir -p $(B)
-	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/scene.c
+	$(M68K)gcc $(M68KFLAGS) -I$(B) -c -o $@ cart/scene.c
 $(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o cart/cart.ld
 	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o -lgcc
 	$(M68K)objcopy -O binary $(B)/m68k.elf $@

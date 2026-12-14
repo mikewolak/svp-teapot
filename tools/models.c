@@ -237,7 +237,7 @@ void wire_mesh_free(struct wire_mesh *m)
 /* ------------------------------------------------------------------------------------------------ teapot */
 
 #ifndef TEAPOT_STEPS
-#define TEAPOT_STEPS 3		/* grid lines per patch side */
+#define TEAPOT_STEPS 4		/* grid lines per patch side */
 #endif
 
 static void bern3(double t, double *w)
@@ -247,6 +247,27 @@ static void bern3(double t, double *w)
 	w[1] = 3.0 * t * s * s;
 	w[2] = 3.0 * t * t * s;
 	w[3] = t * t * t;
+}
+
+/* point (u, v) of patch p, y up, in the units of the data set */
+void teapot_eval(int p, double u, double v, double *q)
+{
+	double wu[4], wv[4], z[3] = { 0.0, 0.0, 0.0 };
+
+	bern3(v, wv);
+	bern3(u, wu);
+	for (int r = 0; r < 4; r++)
+		for (int c = 0; c < 4; c++) {
+			const float *cp = teapot_point[teapot_patch[p][4 * r + c] - 1];
+			double w = wv[r] * wu[c];
+			z[0] += w * cp[0];
+			z[1] += w * cp[1];
+			z[2] += w * cp[2];
+		}
+	/* z up to y up */
+	q[0] = z[0];
+	q[1] = z[2];
+	q[2] = -z[1];
 }
 
 int build_teapot(struct mb *b)

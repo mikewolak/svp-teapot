@@ -4,22 +4,32 @@
  * SPDX-License-Identifier: GPL-3.0-only
  *
  * The model (radius 1, y up) turns by a = f / 2 (256 a turn) about y, then tilts by TILT about x toward the viewer;
+ * rows r0, r1, r2 of the rotation give screen x, up and the direction toward the viewer:
+ *   r0 = (c, 0, s),  r1 = (st s, ct, -st c),  r2 = (-ct s, st, ct c)
  * the view is orthographic, x right and y down on the screen, 88 pixels to the model radius, centred at (128, 80) of the
  * 256 x 160 window.
  * With c = cos a, s = sin a, ct = cos TILT, st = sin TILT (Q14 table values) the rotated point's screen rows are
  *   x' = c x + s z,  y' = -(st s x + ct y - st c z)
  * and the SSP computes hi(2 v M) per term (cart/iram.s), so M = row x 88 x 256 (model Q14 to 9.7 pixels).  Every
  * product of two Q14 values is divided by 16384 with truncation toward zero, on the 68000 and on the host alike.
+ * Mailbox words 8..10: the light direction in model space, Lm = LE0 r0 + LE1 r1 + LE2 r2 (LE fixed in eye space, from
+ * the upper left front); 11..13: r2, the direction toward the viewer in model space; 14..45: the patches from the
+ * farthest to the nearest by r2 . centroid (insertion sort, ties in patch order).
  */
 #include "scene.h"
+#include "patches.h"
 
 #define K      (88 * 256)          /* 22528 */
 #define TILT   24u                 /* 256 a turn: 33.75 degrees */
+#define LE0    (-7373)             /* light in eye space, Q14: (-0.45, 0.65, 0.61) */
+#define LE1    10650
+#define LE2    9994
 
 #define RGB(r, g, b) (uint16_t)((b) << 9 | (g) << 5 | (r) << 1)
+#define GREY(k) RGB(k, k, k)
 const uint16_t scene_cram[64] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, RGB(4, 7, 7),
+    0, GREY(1), GREY(2), GREY(3), GREY(4), GREY(5), GREY(6), GREY(7), GREY(7), 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, RGB(7, 7, 7), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
@@ -63,4 +73,21 @@ void scene_frame(unsigned f, int16_t mb[MBOX_WORDS])
     mb[5] = (int16_t)-qm(ct, K);
     mb[6] = qm(qm(st, c), K);
     mb[7] = 80 * 128;
+    {
+        int32_t r0[3], r1[3], r2[3], depth[NPATCH];
+        unsigned i, j, k;
+        r0[0] = c; r0[1] = 0; r0[2] = s;
+        r1[0] = qm(st, s); r1[1] = ct; r1[2] = -qm(st, c);
+        r2[0] = -qm(ct, s); r2[1] = st; r2[2] = qm(ct, c);
+        for (k = 0; k < 3u; k++) {
+            mb[8u + k] = (int16_t)(qm(LE0, r0[k]) + qm(LE1, r1[k]) + qm(LE2, r2[k]));
+            mb[11u + k] = (int16_t)r2[k];
+        }
+        for (i = 0; i < NPATCH; i++) {
+            int32_t d = qm(r2[0], patch_centroid[i][0]) + qm(r2[1], patch_centroid[i][1]) + qm(r2[2], patch_centroid[i][2]);
+            for (j = i; j > 0u && depth[j - 1u] > d; j--) { depth[j] = depth[j - 1u]; mb[14u + j] = mb[13u + j]; }
+            depth[j] = d;
+            mb[14u + j] = (int16_t)i;
+        }
+    }
 }
