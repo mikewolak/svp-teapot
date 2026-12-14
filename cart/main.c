@@ -36,7 +36,8 @@
  * 16 on a line (the H32 limit): "FPS dd.d" (8 sprites) at x 188..251, y 4; "SSP ddd L" at y 12; "LATE ddd" and
  * "AT dddd" at y 22.  Vertical blanks are counted by the V-interrupt (crt0.s vint); at each SSP answer the frame count
  * rises, and once at least one second of blanks (60 NTSC, 50 PAL: status bit 0) has passed, fps = rate * frames /
- * blanks, rounded to one decimal; the sprites' patterns are rewritten in the next blank window.
+ * blanks, rounded to one decimal; the sprite table is rewritten while the beam is on
+ * lines 48..149, below the text and outside the DMA windows.
  */
 #include <stdint.h>
 #include "scene.h"
@@ -278,7 +279,14 @@ int main(void)
         t_cmd = now_lines();
         for (w = 0; w < p; w++) {
             blank_flag = 0; dma_armed = 1;
-            while (!blank_flag) poll_svp(); /* display off after line 159 (crt0.s hint) */
+            while (!blank_flag) {           /* display off after line 191 (crt0.s hint) */
+                poll_svp();
+                if (fps_pending && VCOUNT >= 48u && VCOUNT < 150u) {   /* readout below its own lines, outside DMA */
+                    ints_off();
+                    fps_text(fps_val); ssp_text(ssp_lines_max, misses, ssp_row_max); ssp_lines_max = 0; fps_pending = 0;
+                    ints_on();
+                }
+            }
             ints_off();
             dma_armed = 0;
             if (w < 2u) {                    /* frame k to VRAM in two blank windows, shown after the second */
@@ -289,7 +297,6 @@ int main(void)
                 }
                 if (w == 1u) vdp_reg(2, (b ? NTA1 : NTA0) >> 10);
             }
-            if (fps_pending) { fps_text(fps_val); ssp_text(ssp_lines_max, misses, ssp_row_max); ssp_lines_max = 0; fps_pending = 0; }
             vdp_reg(1, REG1_ON);
             ints_on();
         }
