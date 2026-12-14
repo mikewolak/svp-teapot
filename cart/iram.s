@@ -7,23 +7,23 @@
 ; 0x081C; svpdoc.txt section 3), which then jumps to word 0.  Every instruction executed after start-up is here; the
 ; ROM is read only as data (the model stream through ((r2)), RECIP through "ld A, (A)").
 ;
-; Command k (1..0xFFFF): one wireframe frame of 128 x 96 pixels into buffer k & 1: words 32 (k & 1) .. 32 (k & 1) + 31
-; of DRAM rows 0..95 (128 words each, from 0x180000), 4 bpp, left pixel in bits 15..12.  The view comes from the
-; mailbox at DRAM word 0x183000: MXX, MXY, MXZ, OX, MYX, MYY, MYZ, OY.  A model point (x, y, z) (Q14, tools/mkmodel.c)
+; Command k (1..0xFFFF): one wireframe frame of 256 x 160 pixels into buffer k & 1: words 64 (k & 1) .. 64 (k & 1) +
+; 63 of DRAM rows 0..159 (128 words each, from 0x180000), 4 bpp, left pixel in bits 15..12.  The view comes from the
+; mailbox at DRAM word 0x187000: MXX, MXY, MXZ, OX, MYX, MYY, MYZ, OY.  A model point (x, y, z) (Q14, tools/mkmodel.c)
 ; goes to the window point
-;   X = hi(2 x MXX + 2 y MXY + 2 z MXZ) + OX,  Y = hi(2 x MYX + 2 y MYY + 2 z MYZ) + OY   (8.8 pixels)
+;   X = hi(2 x MXX + 2 y MXY + 2 z MXZ) + OX,  Y = hi(2 x MYX + 2 y MYY + 2 z MYZ) + OY   (9.7 pixels)
 ; with the sum taken in the 32-bit accumulator.  Each polyline segment from (X0, Y0) to (X1, Y1) is drawn as n + 1
-; pixels, n = max(|(X1 >> 8) - (X0 >> 8)|, |(Y1 >> 8) - (Y0 >> 8)|): pixel i at ((X0 + i SX) >> 8, (Y0 + i SY) >> 8),
-; SX = hi(2 (X1 - X0) RECIP[n]), SY likewise (8.8 a step).  A pixel is one PM4 write in overwrite mode (PMC mode
+; pixels, n = max(|(X1 >> 7) - (X0 >> 7)|, |(Y1 >> 7) - (Y0 >> 7)|): pixel i at ((X0 + i SX) >> 7, (Y0 + i SY) >> 7),
+; SX = hi(2 (X1 - X0) RECIP[n]), SY likewise (9.7 a step).  A pixel is one PM4 write in overwrite mode (PMC mode
 ; 0x0418, svpdoc.txt 2.2.7): the word holds colour 15 at the pixel's position and 0 elsewhere, and nibbles 0 are not
-; written, so the other pixels of the word stay.  The frame is cleared first.  Window points must lie in 0..127.99 x
-; 0..95.99 (the 68000's view keeps the model inside).  Reference model: tools/tref.c.
+; written, so the other pixels of the word stay.  The frame is cleared first.  Window points must lie in 0..255.99 x
+; 0..159.99 (the 68000's view keeps the model inside).  Reference model: tools/tref.c.
 ;
 ; Handshake (svpdoc.txt 2.2.1, 2.2.4): the 68000 writes k to XST (0xA15000); PM0 bit 1 reports the write; the SSP
 ; executes command k and writes k back to XST, which sets bit 0 of 0xA15004.
 ;
 ; Instruction subset: the MiSTer SSP160x core's (conditions always, z, n; mod shr, shl, neg, abs).  ST stays 0.
-; Multiplier: P = 2 X Y (signed); "ld A, P" loads all 32 bits; with Y = 0x0080 hi(P) = X >> 8.  Flags are set by ALU
+; Multiplier: P = 2 X Y (signed); "ld A, P" loads all 32 bits; with Y = 0x0100 hi(P) = X >> 7.  Flags are set by ALU
 ; instructions only; loads keep them.
         .include "common.inc"
         .include "addr.inc"
@@ -37,6 +37,7 @@ wait_cmd:
         ld A, EXT3
         ld ram0[K], A
         andi 0x01
+        mod always, shl
         mod always, shl
         mod always, shl
         mod always, shl
@@ -68,7 +69,7 @@ wait_cmd:
         ld (r0+!), A
         ld A, EXT4
         ld (r0+!), A
-; clear: 96 rows of 32 words
+; clear: 160 rows of 64 words
         ldi Y, 0x0000
         ldi A, 0x0000
         ld ram0[J], A
@@ -77,7 +78,7 @@ clr_row:
         ld EXT6, A
         ldi EXT6, MODE_INC
         ld EXT4, -
-        ldi r4, 0xFC
+        ldi r4, 0xF8
 clr_w:
         ld EXT4, Y
         ld EXT4, Y
@@ -87,9 +88,9 @@ clr_w:
         ld EXT4, Y
         ld EXT4, Y
         ld EXT4, Y
-        ld -, (r4+!)            ; 4 groups of 8: r4 = 0xFC..0xFF, then 0x00
+        ld -, (r4+!)            ; 8 groups of 8: r4 = 0xF8..0xFF, then 0x00
         ld A, r4
-        subi 0xFC
+        subi 0xF8
         bra n=0, clr_w
         ld A, ram0[ROWB]
         addi 0x80
@@ -97,7 +98,7 @@ clr_w:
         ld A, ram0[J]
         addi 0x01
         ld ram0[J], A
-        subi 0x60
+        subi 0xA0
         bra n=1, clr_row
 
 ; ---------------------------------------------------------------- model: polylines from ROM word MODEL
@@ -166,8 +167,8 @@ xform:
 
 ; ---------------------------------------------------------------- line: (PX, PY) to (NX, NY)
 line:
-        ldi Y, 0x0080
-        ld A, ram0[NX]          ; ADX = |(NX >> 8) - (PX >> 8)|
+        ldi Y, 0x0100
+        ld A, ram0[NX]          ; ADX = |(NX >> 7) - (PX >> 7)|
         ld X, A
         ld A, P
         ld ram0[T], A
@@ -219,20 +220,19 @@ ln_n:
         ld ram0[XX], A
         ld A, ram0[PY]
         ld ram0[YY], A
-        ldi Y, 0x0080
-; pixel: word 128 (YY >> 8) + (XX >> 10) + BUFOFF, value PTAB[(XX >> 8) & 3]
+        ldi Y, 0x0100
+; pixel: word 128 (YY >> 7) + (XX >> 9) + BUFOFF, value PTAB[(XX >> 7) & 3]
 pix:
         ld A, ram0[XX]
         ld X, A
-        ld A, P                 ; XX >> 8
+        ld A, P                 ; XX >> 7
         ld ram0[T], A
         andi 0x03
         or A, (r3|01)
         ld A, (A)
         ld ram0[PAT], A
         ld A, ram0[YY]
-        andi A, 0xFF00
-        mod always, shr
+        andi A, 0xFF80          ; 128 (YY >> 7)
         ld ram0[T2], A
         ld A, ram0[T]
         mod always, shr

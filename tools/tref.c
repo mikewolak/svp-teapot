@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  *
  * The model follows cart/iram.s step for step: the model stream and RECIP are read from the cartridge image (SSP
- * program words, big-endian), sums in the 32-bit accumulator, 16-bit words modulo 2^16, x >> 8 as hi(2 x 0x0080),
+ * program words, big-endian), sums in the 32-bit accumulator, 16-bit words modulo 2^16, x >> 7 as hi(2 x 0x0100),
  * PM4 writes in overwrite mode (nibbles 0 not written).
  */
 #include <errno.h>
@@ -18,7 +18,7 @@
 #include "../cart/scene.h"
 
 #define DRAM_WORDS 0x10000u
-#define MBOX_BASE  0x3000u
+#define MBOX_BASE  0x7000u
 #define FB_STRIDE  128u
 #define RECIP_BASE 0x7000u
 #define MODEL_BASE 0x7100u
@@ -34,7 +34,7 @@ static void help(void)
     printf("Files:\n");
     printf("  -i FILE        load the 128 KB SVP DRAM image first (default all zero)\n");
     printf("  -o FILE        write the 128 KB SVP DRAM image at the end\n");
-    printf("  -p FILE        write buffer B (option -b) as a 128 x 96 PPM picture\n\n");
+    printf("  -p FILE        write buffer B (option -b) as a 256 x 160 PPM picture\n\n");
     printf("Steps, in this order:\n");
     printf("  -w F           write the mailbox of scene frame F (0..%u)\n", (unsigned)NFRAMES - 1u);
     printf("  -k K           render command K (1..65535) into buffer K & 1\n");
@@ -47,12 +47,12 @@ static void help(void)
     printf("error.\n\n");
     printf("Exit status:\n");
     printf("  0  success\n  1  invalid command line\n  2  a file cannot be read or written\n");
-    printf("  3  a window point outside 0..127 x 0..95\n\n");
+    printf("  3  a window point outside 0..255 x 0..159\n\n");
     printf("Report bugs to: mike@epromfoundry.com\n");
 }
 
 static uint16_t hi(int32_t v) { return (uint16_t)((uint32_t)v >> 16); }
-static uint16_t shr8(uint16_t x) { return hi((int32_t)(int16_t)x * 0x80 * 2); }
+static uint16_t shr7(uint16_t x) { return hi((int32_t)(int16_t)x * 0x100 * 2); }
 
 static void ow_write(uint16_t a, uint16_t d)
 {
@@ -64,11 +64,11 @@ static void ow_write(uint16_t a, uint16_t d)
 static unsigned render(unsigned k)
 {
     int16_t m[MBOX_WORDS];
-    uint16_t bufoff = (uint16_t)((k & 1u) << 5), stream = MODEL_BASE, nx, ny, px = 0, py = 0;
+    uint16_t bufoff = (uint16_t)((k & 1u) << 6), stream = MODEL_BASE, nx, ny, px = 0, py = 0;
     unsigned i, j, pixels = 0;
     for (i = 0; i < MBOX_WORDS; i++) m[i] = (int16_t)dram[MBOX_BASE + i];
     for (j = 0; j < WIN_H; j++)
-        for (i = 0; i < 32u; i++) dram[FB_STRIDE * j + bufoff + i] = 0;
+        for (i = 0; i < 64u; i++) dram[FB_STRIDE * j + bufoff + i] = 0;
     for (;;) {
         int16_t pn = (int16_t)(prog[stream++] - 1u);
         int first = 1;
@@ -84,10 +84,10 @@ static unsigned render(unsigned k)
                  ((uint32_t)(uint16_t)m[7] << 16);
             nx = (uint16_t)(ax >> 16);
             ny = (uint16_t)(ay >> 16);
-            if (nx >= 128u * 256u || ny >= 96u * 256u)
+            if (nx >= (unsigned)WIN_W * 128u || ny >= (unsigned)WIN_H * 128u)
                 cli_error(3, "window point (0x%04X, 0x%04X) outside the window", (unsigned)nx, (unsigned)ny);
             if (!first) {
-                int16_t adx = (int16_t)(shr8(nx) - shr8(px)), ady = (int16_t)(shr8(ny) - shr8(py)), n;
+                int16_t adx = (int16_t)(shr7(nx) - shr7(px)), ady = (int16_t)(shr7(ny) - shr7(py)), n;
                 uint16_t r, sx, sy, xx = px, yy = py;
                 if (adx < 0) adx = (int16_t)-adx;
                 if (ady < 0) ady = (int16_t)-ady;
@@ -96,8 +96,8 @@ static unsigned render(unsigned k)
                 sx = hi((int32_t)(int16_t)(uint16_t)(nx - px) * (int16_t)r * 2);
                 sy = hi((int32_t)(int16_t)(uint16_t)(ny - py) * (int16_t)r * 2);
                 for (;;) {
-                    uint16_t t = shr8(xx);
-                    uint16_t a = (uint16_t)(((yy & 0xFF00u) >> 1) + (t >> 2) + bufoff);
+                    uint16_t t = shr7(xx);
+                    uint16_t a = (uint16_t)((yy & 0xFF80u) + (t >> 2) + bufoff);
                     ow_write(a, (uint16_t)(0xF000u >> (4u * (t & 3u))));
                     pixels++;
                     if (--n < 0) break;
@@ -140,7 +140,7 @@ static void picture(const char *name, unsigned b)
     fprintf(f, "P6\n%d %d\n255\n", WIN_W, WIN_H);
     for (y = 0; y < (unsigned)WIN_H; y++)
         for (x = 0; x < (unsigned)WIN_W; x++) {
-            unsigned i = (dram[FB_STRIDE * y + 32u * b + x / 4u] >> (12u - 4u * (x & 3u))) & 15u;
+            unsigned i = (dram[FB_STRIDE * y + 64u * b + x / 4u] >> (12u - 4u * (x & 3u))) & 15u;
             uint16_t c = i ? scene_cram[16u + i] : scene_cram[0];
             fputc(((c >> 1) & 7) * 255 / 7, f);
             fputc(((c >> 5) & 7) * 255 / 7, f);

@@ -66,7 +66,7 @@ trap_loop:
 | and reads its V.  V == LAST_LINE (the last window line) and dma_armed: in its horizontal blank (VDP status bit 2,
 | HBLANK), display off (register 1 = 0x34, V-interrupt kept), blank_flag = 1; the lines after it are then blank for
 | the 68000's DMA.  Other lines: nothing.
-#define LAST_LINE 159
+#define LAST_LINE 191
         .globl  hint, vint
 hint:
         move.l  %d0, -(%sp)

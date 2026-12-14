@@ -2,41 +2,41 @@
  * main.c -- 68000 side of the SVP teapot cartridge.  Project svp-teapot, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  *
- * Commands k = 2, 3, ... to the SSP through XST (0xA15000): one frame each.  Before command k the trapezoids of the
- * scene frame for k (cart/scene.c, set up here on the 68000) are written to the mailbox in the SVP DRAM (0x306000:
- * count, then 4 records of 9 words); while the SSP renders frame k + 1 into one buffer, the 68000 copies frame k from
- * the other by DMA.
+ * Commands k = 2, 3, ... to the SSP through XST (0xA15000): one frame each.  Before command k the view of the scene
+ * frame for k (cart/scene.c, 8 words) is written to the mailbox in the SVP DRAM (0x30E000); while the SSP renders
+ * frame k + 1 into one buffer, the 68000 copies frame k from the other by DMA.
  *
- * Display: H32 (256 x 224).  Window 128 x 96 pixels at screen columns 64..191, rows 64..159 (cells 8..23, 8..19) on
- * plane A, palette line 1 (15 colours); colour 0 shows the backdrop (palette line 0, colour 0, black).  Plane B shows
- * the blank pattern everywhere.  VRAM: pattern sets of 192 patterns (6 KB) at 0x0000 (frame parity 0) and 0x1800
- * (parity 1); name tables (32 x 32) 0xC000 / 0xE000 by parity, plane B 0x8000; sprite table 0xC800, H scroll table
- * 0xCC00, font 0xD000, blank pattern 0x780 (VRAM 0xF000).
+ * Display: H32 (256 x 224).  Window 256 x 160 pixels at screen rows 32..191 (cells 0..31, 4..23) on plane A, palette
+ * line 1; colour 0 shows the backdrop (palette line 0, colour 0, black).  Plane B shows the blank pattern everywhere.
+ * VRAM: pattern sets of 640 patterns (20 KB) at 0x0000 (frame parity 0) and 0x5000 (parity 1); name tables (32 x 32)
+ * 0xC000 / 0xE000 by parity, plane B 0xA000; sprite table 0xC800, H scroll table 0xCC00, font 0xD000, blank pattern
+ * 0x780 (VRAM 0xF000).
  *
- * The SSP's frame buffers are linear rows of 128 DRAM words (svpdoc.txt "cell arrange 1"): read at 0x390000 + band *
- * 0x2000 + b * 0x800 a 32-row band of the 128-pixel buffer b (word offset 32 b) gives 64 patterns, column-major in
- * 4-pattern columns: pattern = band * 64 + column * 4 + row-in-band.  DMA from the SVP is one word late (svpdoc.txt
- * section 4): the source is the intended address + 2; the first word of each transfer is written again by the CPU,
- * read through the same window.
+ * The SSP's frame buffers are linear rows of 128 DRAM words (svpdoc.txt "cell arrange 1"), buffer b at word offset
+ * 64 b, two column groups of 128 pixels (32 words) each: read at 0x390000 + band * 0x2000 + (2 b + g) * 0x800, a
+ * 32-row band of column group g gives 64 patterns, column-major in 4-pattern columns.  Chunk i = 2 band + g goes to
+ * pattern 128 band + 64 g of the set: pattern = 128 (r >> 2) + 64 (c >> 4) + 4 (c & 15) + (r & 3) for window cell
+ * row r, column c.  DMA from the SVP is one word late (svpdoc.txt section 4): the source is the intended address + 2;
+ * the first word of each transfer is written again by the CPU, read through the same window.
  *
- * Pacing: a frame is shown for exactly `period` vertical blanks (1 at the start: 60 frames a second).  Each frame
- * period starts with the next command; in its first blank window the previous frame (6 KB, three 2 KB transfers) is
- * copied and the name table switched; the window is lengthened by the H-interrupt (crt0.s hint): when armed, the
- * display is switched off after the last window line (159), so lines 160..261 are blank.  For the first 120 frames
- * the period stays 1.  After them, an answer after the end of a period doubles the period (1, 2, 4) and counts a late
- * answer (the frame after a late one, which starts late, makes no decision); 5 s of vertical blanks without a late
- * answer halve it again.  The scene frame advances by `period` a frame (the scene has one frame a vertical blank), so
- * the square turns at a constant speed.
+ * Pacing: a frame is shown for exactly `period` vertical blanks (2 at the start: 30 frames a second, the least).
+ * Each frame period starts with the next command; in its first two blank windows the previous frame (20 KB, ten 2 KB
+ * transfers, five a window) is copied, and the name table is switched after the second.  The blank window is
+ * lengthened by the H-interrupt (crt0.s hint): when armed, the display is switched off after the last window line
+ * (191), so lines 192..261 are blank.  For the first 120 frames the period stays 2.  After them, an answer after the
+ * end of a period doubles the period (2, 4) and counts a late answer (the frame after a late one, which starts late,
+ * makes no decision); 5 s of vertical blanks without a late answer halve it again.  The scene frame advances by
+ * `period` a frame (the scene has one frame a vertical blank), so the teapot turns at a constant speed.
  *
  * Measurement: the time from each command to its answer in scan lines (now_lines); the largest of the last second is
  * shown as "SSP ddd L" (262 lines = one vertical blank period, 16.7 ms) with its scene frame as "AT dddd", the late
  * answers as "LATE ddd".
  *
- * Text: sprites from a 5 x 7 font in 21 patterns at VRAM 0xD000 (pattern 0x680), colour 1 of palette line 3.
- * "FPS dd.d" (8 sprites) at x 188..251, y 4.  Vertical blanks are counted by the V-interrupt (crt0.s vint); at each
- * SSP answer the frame count rises, and once at least one second of blanks (60 NTSC, 50 PAL: status bit 0) has
- * passed, fps = rate * frames / blanks, rounded to one decimal; the sprites' patterns are rewritten in the next
- * blank window.
+ * Text: sprites from a 5 x 7 font in 21 patterns at VRAM 0xD000 (pattern 0x680), colour 1 of palette line 3, at most
+ * 16 on a line (the H32 limit): "FPS dd.d" (8 sprites) at x 188..251, y 4; "SSP ddd L" at y 12; "LATE ddd" and
+ * "AT dddd" at y 22.  Vertical blanks are counted by the V-interrupt (crt0.s vint); at each SSP answer the frame count
+ * rises, and once at least one second of blanks (60 NTSC, 50 PAL: status bit 0) has passed, fps = rate * frames /
+ * blanks, rounded to one decimal; the sprites' patterns are rewritten in the next blank window.
  */
 #include <stdint.h>
 #include "scene.h"
@@ -46,17 +46,17 @@
 #define VDP_CTRL32 (*(volatile uint32_t *)0xC00004)
 #define SVP_XST    (*(volatile uint16_t *)0xA15000)
 #define SVP_STAT   (*(volatile uint16_t *)0xA15004)
-#define SVP_MBOX   ((volatile uint16_t *)0x306000)
+#define SVP_MBOX   ((volatile uint16_t *)0x30E000)
 #define SVP_CELL1  0x390000u
 #define VCOUNT     (*(volatile uint8_t *)0xC00008)
 
 #define NTA0 0xC000u
 #define NTA1 0xE000u
-#define NTB  0x8000u
-#define SET_BYTES 0x1800u                   /* 192 patterns */
+#define NTB  0xA000u
+#define SET_BYTES 0x5000u                   /* 640 patterns */
 #define BLANK_PAT 0x780u
-#define BANDS 3u
-#define BAND_BYTES 0x800u                   /* one band of one buffer: 64 patterns */
+#define CHUNK_BYTES 0x800u                  /* one band of one column group: 64 patterns */
+#define MIN_PERIOD 2u                       /* the copy of a frame takes two blank windows */
 #define MAX_PERIOD 4u
 #define WARM_FRAMES 120u                    /* frames without pacing decisions at the start */
 #define RETRY_VBLANKS 300u                  /* 5 s at 60 Hz without a late answer: period halved */
@@ -150,16 +150,16 @@ static void ssp_text(unsigned lines, unsigned late, unsigned row)   /* "SSP ddd 
 {
     uint8_t g[9];
     g[0] = G_S; g[1] = G_S; g[2] = G_P; g[3] = G_SP; put3(g + 4, lines); g[7] = G_SP; g[8] = G_L;
-    text_sprites(SSP_SPR, 9u, 8u, 28u, g, LATE_SPR);
+    text_sprites(SSP_SPR, 9u, 8u, 12u, g, LATE_SPR);
     g[0] = G_L; g[1] = G_A; g[2] = G_T; g[3] = G_E; g[4] = G_SP; put3(g + 5, late);
-    text_sprites(LATE_SPR, 8u, 8u, 40u, g, AT_SPR);
+    text_sprites(LATE_SPR, 8u, 8u, 22u, g, AT_SPR);
     if (row > 9999u) row = 9999u;
     g[0] = G_A; g[1] = G_T; g[2] = G_SP;
     g[3] = row >= 1000u ? (uint8_t)(row / 1000u) : G_SP;
     g[4] = row >= 100u ? (uint8_t)(row / 100u % 10u) : G_SP;
     g[5] = row >= 10u ? (uint8_t)(row / 10u % 10u) : G_SP;
     g[6] = (uint8_t)(row % 10u);
-    text_sprites(AT_SPR, 7u, 8u, 52u, g, 0u);
+    text_sprites(AT_SPR, 7u, 88u, 22u, g, 0u);
     ssp_lines_shown = (uint16_t)lines;
     ssp_row_shown = (uint16_t)row;
 }
@@ -187,9 +187,9 @@ static void name_table(uint32_t nt, unsigned base, unsigned pal)
     for (row = 0; row < 32u; row++)
         for (col = 0; col < 32u; col++) {
             unsigned p = BLANK_PAT;
-            if (pal && row >= 8u && row < 20u && col >= 8u && col < 24u) {
-                unsigned r = row - 8u, c = col - 8u;
-                p = (pal << 13) | (base + (r >> 2) * 64u + c * 4u + (r & 3u));
+            if (pal && row >= 4u && row < 24u) {
+                unsigned r = row - 4u, c = col;
+                p = (pal << 13) | (base + (r >> 2) * 128u + (c >> 4) * 64u + (c & 15u) * 4u + (r & 3u));
             }
             VDP_DATA = (uint16_t)p;
         }
@@ -259,7 +259,7 @@ int main(void)
     ints_on();
 
     /* commands 2, 3, ...: frames of the scene, scene frames 0, period, 2 period, ... */
-    period = 1;
+    period = MIN_PERIOD;
     k = 2; pidx = 0;
     mailbox(pidx);
     svp_command(k);
@@ -281,13 +281,13 @@ int main(void)
             while (!blank_flag) poll_svp(); /* display off after line 159 (crt0.s hint) */
             ints_off();
             dma_armed = 0;
-            if (w == 0) {                    /* frame k to VRAM, shown from line 0 of the next frame */
-                for (band = 0; band < BANDS; band++) {
-                    dma_svp_to_vram(SVP_CELL1 + band * 0x2000u + b * BAND_BYTES, b * SET_BYTES + band * BAND_BYTES,
-                                    BAND_BYTES);
+            if (w < 2u) {                    /* frame k to VRAM in two blank windows, shown after the second */
+                for (band = 5u * w; band < 5u * w + 5u; band++) {
+                    dma_svp_to_vram(SVP_CELL1 + (band >> 1) * 0x2000u + (2u * b + (band & 1u)) * CHUNK_BYTES,
+                                    b * SET_BYTES + band * CHUNK_BYTES, CHUNK_BYTES);
                     poll_svp();
                 }
-                vdp_reg(2, (b ? NTA1 : NTA0) >> 10);
+                if (w == 1u) vdp_reg(2, (b ? NTA1 : NTA0) >> 10);
             }
             if (fps_pending) { fps_text(fps_val); ssp_text(ssp_lines_max, misses, ssp_row_max); ssp_lines_max = 0; fps_pending = 0; }
             vdp_reg(1, REG1_ON);
@@ -307,7 +307,7 @@ int main(void)
             clean = 0;
         } else {
             clean += p;
-            if (period > 1u && clean >= RETRY_VBLANKS) {   /* no late answer for 5 s: try the shorter period */
+            if (period > MIN_PERIOD && clean >= RETRY_VBLANKS) {   /* no late answer for 5 s: try the shorter period */
                 period = (uint16_t)(period / 2u);
                 clean = 0;
             }

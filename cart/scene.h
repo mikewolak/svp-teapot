@@ -10,8 +10,8 @@
 
 #include <stdint.h>
 
-#define WIN_W       128            /* window, pixels */
-#define WIN_H       96
+#define WIN_W       256            /* window, pixels */
+#define WIN_H       160
 #define MBOX_WORDS  8              /* MXX, MXY, MXZ, OX, MYX, MYY, MYZ, OY */
 #define NFRAMES     512            /* scene period in frames: one turn */
 
